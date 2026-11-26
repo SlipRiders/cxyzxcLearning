@@ -99,6 +99,12 @@ ratio = exp(Trainer 当前 logprob − Generator 采样时的 logprob)
 
 `rollout_samples.jsonl` 可以作为取样入口。上游 recorder 默认只保留每组部分回答；查 `log_tensors` / `log_logprobs` 才能确定原始 token 或 logprob 是否落盘。做手算时只需记录一个小组，核对后把能解释现象的几行留在文档里。[Rollout recorder][recorder]
 
+### 950PR 环境实测 2026-11-26
+
+- **已通过**　容器可见 `npu:0`，设备状态 `OK`，HBM 回显 `5245 / 131072 MB`。`python first_rollout_950pr.py --check-only` 返回 `NPU backward OK: Ascend950PR_9579 grad=4.0`。
+- **软件版本**　`torch 2.10.0+cpu`，`torch_npu 2.10.0.post7`，`npu-smi 25.7.rc1.10`。
+- **这一步确认了什么**　此处 `+cpu` 是 PyTorch 核心包的版本标记。张量显式创建在 `npu:0` 上，观测到平方求和的梯度为预期的 `4.0`，因此可以继续验证模型生成。单卡采样、数学判分、Trainer 更新和 Generator 权重加载分别等待实际输出。
+
 ## 学习结论回填
 
 面向复盘，优先回答下面三个问题。没有取到证据的字段留为「待核对」。
