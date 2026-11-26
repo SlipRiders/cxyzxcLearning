@@ -103,7 +103,24 @@ ratio = exp(Trainer 当前 logprob − Generator 采样时的 logprob)
 
 - **已通过**　容器可见 `npu:0`，设备状态 `OK`，HBM 回显 `5245 / 131072 MB`。`python first_rollout_950pr.py --check-only` 返回 `NPU backward OK: Ascend950PR_9579 grad=4.0`。
 - **软件版本**　`torch 2.10.0+cpu`，`torch_npu 2.10.0.post7`，`npu-smi 25.7.rc1.10`。
-- **这一步确认了什么**　此处 `+cpu` 是 PyTorch 核心包的版本标记。张量显式创建在 `npu:0` 上，观测到平方求和的梯度为预期的 `4.0`，因此可以继续验证模型生成。单卡采样、数学判分、Trainer 更新和 Generator 权重加载分别等待实际输出。
+- **这一步确认了什么**　此处 `+cpu` 是 PyTorch 核心包的版本标记。张量显式创建在 `npu:0` 上，观测到平方求和的梯度为预期的 `4.0`，因此可以继续验证模型生成。单卡采样与数学判分已在下面的首轮实测中验证。Trainer 更新和 Generator 权重加载待验证。
+
+### 950PR 首轮 rollout 与判分实测 2026-11-26
+
+在一张 950PR 上用 Transformers/TorchNPU 加载 Qwen3-0.6B-Base，对同一题 `17 × 19` 采样 4 条回答。命令为 `python first_rollout_950pr.py --output first_rollout_950pr.jsonl`，使用默认 seed `41`、temperature `0.8`、top-p `0.95`，最多 96 个新 token。输出文件包含同一组的 4 条记录，全部 `scorer_status=scored`。逐条核对后，163 个 token 和 163 个有限 logprob 一一对应。
+
+| Rollout | 新 token 数 | 首个盒装答案 | 最后盒装答案 | Reward | Advantage |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0 | 30 | 323 | 136 | 0 | −0.25 |
+| 1 | 96 | 323 | 928 | 0 | −0.25 |
+| 2 | 10 | 323 | 323 | 1 | +0.75 |
+| 3 | 27 | 323 | 6 | 0 | −0.25 |
+
+**看原始回答才能解释低分。** 四条都先输出了正确答案 323，其中三条又接着生成了新的题目和答案。评分器取整条回答里最后的盒装值，所以三条被判 0。Rollout 1 还触及 96 token 上限。这组 reward 的均值为 `0.25`，四条 advantage 正好是各自 reward 减去 `0.25`，合计为零。这个结果表明停止边界和评分器规则都会影响一道数学题最终提供的训练信号。[本次使用的固定版本评分器][first-run-scorer]
+
+**真实 logprob 的读法。** Rollout 2 第 9 个生成 token 的 ID 是 `92`，logprob 约 `−1.6254`，换算后是约 `19.7%` 的采样概率。`119 / 163` 个 logprob 为 `0.0`。这里记录的是经过温度和 top-p 处理并重新归一化的采样分布；只剩一个候选时就会得到 `0.0`。是否确实只剩一个候选，需要进一步查看对应生成步的完整候选分布。
+
+**下一个对照。** 用原始 JSONL 离线复评分，保持同一个评分器，只截去首次续写的新 `Question:` 及之后的文本，检查分数是否随答案边界而改变。该对照尚未执行。此轮已验证采样、判分和 advantage，Trainer 的反向传播、优化器更新和 Generator 的权重加载仍待验证。
 
 ## 学习结论回填
 
@@ -111,8 +128,8 @@ ratio = exp(Trainer 当前 logprob − Generator 采样时的 logprob)
 
 | 要能解释的问题 | 用什么证明 | 本次结论 |
 | --- | --- | --- |
-| 同一道题的两条回答为什么得到不同评分？ | 原始回答、最后的盒装答案、ground truth、scorer 返回值或状态 | 待核对 |
-| 一条回答怎样在 Trainer 里产生梯度？ | 分组 reward、advantage、一个 token 的旧新 logprob、mask、ratio 和 step | 待核对 |
+| 同一道题的两条回答为什么得到不同评分？ | 原始回答、最后的盒装答案、ground truth、scorer 返回值或状态 | 四条都先答 323；三条续写了其他题，最后盒装答案改变，因而只剩一条得 1。 |
+| 一条回答怎样在 Trainer 里产生梯度？ | 分组 reward、advantage、一个 token 的旧新 logprob、mask、ratio 和 step | 已核对 reward、advantage 和采样 logprob。Trainer 重算 logprob 与梯度待验证。 |
 | 如何确定 Generator 已经用上新权重？ | Trainer step、发布/拉取/加载事件、后续 rollout 里的策略版本范围 | 待核对 |
 
 [rl]: https://github.com/pytorch/torchtitan/blob/main/torchtitan/rl/README.md
@@ -132,6 +149,7 @@ ratio = exp(Trainer 当前 logprob − Generator 采样时的 logprob)
 [generator]: https://github.com/pytorch/torchtitan/blob/main/torchtitan/rl/generator/generator.py
 [engine]: https://github.com/pytorch/torchtitan/blob/main/torchtitan/rl/generator/engine_loop.py
 [recorder]: https://github.com/pytorch/torchtitan/blob/main/torchtitan/rl/rollout/recorder.py
+[first-run-scorer]: https://github.com/pytorch/torchtitan/blob/8ab41b41fc7ec6158881df16a317772122c53c2a/torchtitan/rl/examples/dapo_math/math_verify_pool.py
 [dapo-paper]: https://arxiv.org/html/2503.14476v2
 [ppo-paper]: https://arxiv.org/abs/1707.06347
 [grpo-paper]: https://arxiv.org/abs/2402.03300
